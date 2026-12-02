@@ -524,10 +524,15 @@ class Sim(cvb.BaseSim):
                 tracker.fitness_model = cvfit.BloomNtFitnessModel(ep['fitness_data_path'], scale=ep['fitness_scale'])
             else:
                 raise ValueError(f'Unknown fitness model "{model_key}"; choices: bloom_nt, None')
-            if ep.get('bottleneck', False) and tracker.fitness_model is None:
-                raise ValueError('evo_pars["bottleneck"] = True requires a fitness model; set fitness_model="bloom_nt"')
-            if not 0 <= tracker.rejection_prob <= 1:
-                raise ValueError(f'evo_pars["rejection_prob"] must be between 0 and 1, not {tracker.rejection_prob}')
+
+            # Fitness-based acceptance of mutations in the JC model (off = plain JC)
+            if ep.get('fitness_selection', False):
+                if not hasattr(tracker.model, 'fitness_model'):
+                    raise ValueError(f'fitness_selection is not supported by sub_model "{ep.get("sub_model")}"')
+                lookup_model = tracker.fitness_model   # reuse the transmission fitness table if loaded
+                if lookup_model is None:               # otherwise load it just for mutation acceptance
+                    lookup_model = cvfit.BloomNtFitnessModel(ep['fitness_data_path'], scale=ep['fitness_scale'])
+                tracker.model.fitness_model = lookup_model
 
             # Extract founding mutations for variants that supply a founding_fasta
             for v in self['variants']:
@@ -672,6 +677,9 @@ class Sim(cvb.BaseSim):
             for _i in np.where(people.infectious)[0]:
                 _fitness[_i] = _seq_tracker.get_fitness_multiplier(_i)
             prel_trans = prel_trans * _fitness  # new array; does not modify people.rel_trans
+
+        # scale per-agent transmissibility by the fitness score of the lateset mutation it gets from parent if fitness model is active
+
 
         # Iterate through n_variants to calculate infections
         for variant in range(nv):

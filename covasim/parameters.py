@@ -127,11 +127,10 @@ def make_pars(set_prognoses=False, prog_by_age=True, version=None, **kwargs):
         reference         = None,                    # ACGT str of length L, or path to FASTA (overrides L)
         mol_clock_rate    = 1e-5,                    # μ: expected substitutions per site per day
         sub_model         = 'JC',                    # Nucleotide substitution model; 'JC' = Jukes-Cantor
+        fitness_selection = False,                   # False = plain JC; True = JC proposals accepted by fitness (see JukesCantor)
         fitness_model     = 'bloom_nt',              # Fitness model; 'bloom_nt' → BloomNtFitnessModel
         fitness_data_path = 'data/nt_fitness.csv',   # Path to Bloom lab nt_fitness.csv
         fitness_scale     = 0.1,                     # Scales log-fitness sum before exp(); tune to calibrate sweep speed
-        bottleneck        = False,                   # If True, a less-fit mutated sequence is rejected with probability rejection_prob and the source's sequence is transmitted unchanged; requires a fitness model
-        rejection_prob    = 1.0,                     # Probability that the bottleneck rejects a less-fit mutated sequence; 0 never rejects, 1 rejects every one
     )
 
     # Handle vaccine and variant parameters

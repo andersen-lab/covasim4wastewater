@@ -57,13 +57,16 @@ class BloomNtFitnessModel(VariantFitnessModel):
                 nt   = self.NT_MAP[row['nt']]
                 self.lookup[(site, nt)] = float(row['fitness'])
 
-    def compute_fitness(self, mutations: frozenset) -> float:
+    def compute_fitness(self, mutations: frozenset, how="per-genome") -> float:
         if mutations in self._cache:
             return self._cache[mutations]
-        log_fit = sum(
-            self.lookup.get((site + 1, to_nt), 0.0)  # 0-indexed → 1-indexed
-            for site, _, to_nt in mutations
-        )
+        if how == "per-genome":
+            log_fit = sum(
+                self.lookup.get((site + 1, to_nt), 0.0)  # 0-indexed → 1-indexed
+                for site, _, to_nt in mutations
+            )
+        elif how == "per-mutation":
+            log_fit = self.load.get()
         result = math.exp(log_fit * self.scale)
         self._cache[mutations] = result
         return result

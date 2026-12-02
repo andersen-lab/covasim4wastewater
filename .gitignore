@@ -159,5 +159,5 @@ reads/
 *.pdf
 *.nexus
 
-/docs/tutorials/eleanor/treetime_out/*
-/docs/tutorials/eleanor/treetime_dates.csv
+/docs/tutorials/results/*
+/docs/tutorials/eleanor/JC-Fitness/*

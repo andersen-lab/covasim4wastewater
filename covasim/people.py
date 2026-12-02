@@ -510,9 +510,11 @@ class People(cvb.BasePeople):
 
         # Record transmissions
         _seq_tracker = getattr(self, 'sequence_tracker', None)
+        new_entries = [] # Kept so this infection's dates can be added once they are drawn below
         for i, target in enumerate(inds):
             entry = dict(source=source[i] if source is not None else None, target=target, date=self.t, layer=layer, variant=variant_label)
             self.infection_log.append(entry)
+            new_entries.append(entry)
             if _seq_tracker is not None:
                 _seq_tracker.annotate_entry(entry, self)
 
@@ -583,6 +585,14 @@ class People(cvb.BasePeople):
         self.date_dead[dead_inds] = self.date_critical[dead_inds] + dur_crit2die # Date of death
         self.dur_disease[dead_inds] = self.dur_exp2inf[dead_inds] + self.dur_inf2sym[dead_inds] + self.dur_sym2sev[dead_inds] + self.dur_sev2crit[dead_inds] + dur_crit2die   # Store how long this person had COVID-19
         self.date_recovered[dead_inds] = np.nan # If they did die, remove them from recovered
+
+        # Store this infection's dates in its log entry: the people.date_* arrays only keep each
+        # agent's latest infection, so without this, earlier infections of reinfected agents lose them
+        for entry in new_entries:
+            target = entry['target']
+            entry['date_infectious'] = float(self.date_infectious[target])
+            entry['date_recovered']  = float(self.date_recovered[target]) # NaN if they die
+            entry['date_dead']       = float(self.date_dead[target])      # NaN if they recover
 
         # Handle immunity aspects
         if self.pars['use_waning']:

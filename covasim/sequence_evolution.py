@@ -229,15 +229,31 @@ class JukesCantor(SubstitutionModel):
     Poisson(L * μ * Δt), then allocated to uniformly random sites.
     At each site a uniform random one of the three alternative nucleotides
     replaces the current base.
+
+    Fitness-based acceptance (evo_pars['fitness_selection'] = True; off by default = plain JC):
+    each JC proposal is kept if the new base is at least as fit as the base it replaces, otherwise
+    kept with probability exp(child_fitness - parent_fitness) (the file holds log-fitness, so this
+    is the fitness ratio). Rejected proposals are redrawn until the Poisson count is reached, so
+    the molecular clock is unchanged. Tested standalone in docs/tutorials/eleanor/JC-Fitness.
     '''
 
     name = 'JC'
+
+    def __init__(self, fitness_model=None):
+        self.fitness_model = fitness_model   # set by Sim.init_sequence_tracker() when fitness_selection is on; None = plain JC
+
+    def fitness(self, site, nt):
+        '''Log-fitness of base nt (0-3) at 0-based site; 0 (neutral) if the file has no value.'''
+        return self.fitness_model.lookup.get((site + 1, nt), 0.0)   # lookup is 1-based
 
     def evolve_branch(self, rng, parent_seq, delta_t, rate_per_site):
         L = len(parent_seq)
         n_events = int(rng.poisson(L * rate_per_site * delta_t)) if delta_t > 0 else 0
         if n_events == 0:
             return [], parent_seq.copy()
+
+        if self.fitness_model is not None:
+            return self._evolve_with_acceptance(rng, parent_seq, n_events)
 
         child_seq = parent_seq.copy()
         sites   = rng.integers(0, L, size=n_events)
@@ -250,6 +266,28 @@ class JukesCantor(SubstitutionModel):
             child_seq[site] = to_nt
             mutations.append((int(site), from_nt, to_nt))
 
+        return mutations, child_seq
+
+    def _evolve_with_acceptance(self, rng, parent_seq, n_events):
+        '''JC proposals filtered by fitness until n_events mutations are kept.'''
+        L = len(parent_seq)
+        child_seq = parent_seq.copy()
+        mutations = []
+        while len(mutations) < n_events:
+            site    = int(rng.integers(0, L))                      # uniform site
+            from_nt = int(child_seq[site])
+            to_nt   = (from_nt + int(rng.integers(1, 4))) % 4      # uniform among the 3 other bases
+
+            parent_fitness = self.fitness(site, from_nt)
+            child_fitness  = self.fitness(site, to_nt)
+            if child_fitness >= parent_fitness:                    # at least as fit: always kept
+                accept = True
+            else:                                                  # less fit: kept with prob = fitness ratio
+                accept = rng.random() < np.exp(child_fitness - parent_fitness)
+
+            if accept:
+                child_seq[site] = to_nt
+                mutations.append((site, from_nt, to_nt))
         return mutations, child_seq
 
 
@@ -277,8 +315,6 @@ class LineageSequenceTracker:
     def __init__(self, evo_pars, seed=None):
         self.L    = evo_pars.get('L', 1000)
         self.rate = evo_pars.get('mol_clock_rate', 1e-5)
-        self.bottleneck = evo_pars.get('bottleneck', False)  # Probabilistic transmission bottleneck; see annotate_entry()
-        self.rejection_prob = evo_pars.get('rejection_prob', 1.0)  # Probability of rejecting a less-fit mutant
 
         ref = evo_pars.get('reference')
         if ref is None:
@@ -331,16 +367,9 @@ class LineageSequenceTracker:
           branch_length      (float): Δt in days
           branch_mutations   (list):  [(site, from_nt_int, to_nt_int), ...]
           n_mutations        (int):   len(branch_mutations)
-          rejected_mutations (list):  mutations dropped by the bottleneck (only when evo_pars['bottleneck'] is True)
 
         Also maintains agent_mutations (relative-to-reference mutation sets) when
         a fitness model or founding mutations are in use.
-
-        Bottleneck (evo_pars['bottleneck'] = True): if the mutated sequence is at
-        least as fit as the source's, it is transmitted. If it is less fit, it is
-        rejected with probability evo_pars['rejection_prob'] — the source's sequence
-        is then transmitted unchanged (no new mutations). The rejection probability
-        is the same for every deleterious mutation, however small the fitness loss.
 
         Call this after infection_log.append(entry) and before
         date_exposed[target] is written for the current infection.
@@ -377,31 +406,15 @@ class LineageSequenceTracker:
             parent_muts = self.agent_mutations.get(source, frozenset()) if _track else None
 
         mutations, child_seq = self.model.evolve_branch(self.rng, parent_seq, delta_t, self.rate)
-        child_muts = _apply_branch_mutations(parent_muts, mutations, self.reference) if _track else None
-
-        # Bottleneck: a less-fit mutated sequence is rejected with probability rejection_prob,
-        # and the source's sequence is transmitted instead. Seeds and imports (no source) are
-        # not affected.
-        rejected = []
-        if self.bottleneck and self.fitness_model is not None and source is not None and mutations:
-            fit_source = self.fitness_model.compute_fitness(parent_muts)
-            fit_target = self.fitness_model.compute_fitness(child_muts)
-            if fit_target < fit_source and self.rng.random() < self.rejection_prob:
-                rejected   = mutations
-                mutations  = []
-                child_seq  = parent_seq.copy()
-                child_muts = parent_muts
 
         self._episode_roots[target] = child_seq
 
         if _track:
-            self.agent_mutations[target] = child_muts
+            self.agent_mutations[target] = _apply_branch_mutations(parent_muts, mutations, self.reference)
 
         entry['branch_length']    = delta_t
         entry['branch_mutations'] = mutations
         entry['n_mutations']      = len(mutations)
-        if self.bottleneck:
-            entry['rejected_mutations'] = rejected
 
     def initialize_founder_haplotype(self, agent_idx, variant_label):
         '''
