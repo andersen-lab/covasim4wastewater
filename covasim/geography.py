@@ -260,30 +260,3 @@ def assign_density_based_coords(pars):
     xy = lonlat_to_km(lonlat)
 
     return xy
-
-
-#********************
-#Additional
- 
-def lonlat_to_xyz_km(lonlat, radius=6371.0):
-    '''
-    Convert (lon, lat) in degrees to 3D points (x, y, z) in km on a sphere the size of the Earth.
- 
-    The straight-line (chord) distance between two such points grows with the distance
-    along the surface, so which points are nearest, second nearest, and so on is exactly the
-    same as with great-circle distances, at any scale and anywhere on the globe. Use these
-    as the coordinates for rank-based (nearest-neighbour) calculations. Chord lengths are
-    very slightly shorter than surface distances (0.04% at 1,000 km); for rankings this
-    makes no difference. The Earth is treated as a sphere, ignoring its slight flattening.
- 
-    Args:
-        lonlat (array): (N, 2) array of longitude, latitude in degrees
-        radius (float): sphere radius in km (default: mean Earth radius)
- 
-    Returns:
-        (N, 3) array of x, y, z in km
-    '''
-    lon = np.radians(lonlat[:, 0])
-    lat = np.radians(lonlat[:, 1])
-    return radius*np.column_stack((np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon), np.sin(lat)))
- 
