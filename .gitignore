@@ -8,6 +8,7 @@ data/epi_data
 ._*
 data/cache/worldpop
 test_data/
+tut_outputs/
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
