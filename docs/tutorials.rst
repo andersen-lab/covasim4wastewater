@@ -16,3 +16,4 @@
     tutorials/tut_advanced.ipynb
     tutorials/tut_wastewater.ipynb
     tutorials/tut_sequence_evol.ipynb
+    tutorials/tut_clinical_sequencing.ipynb
