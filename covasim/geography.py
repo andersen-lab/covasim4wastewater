@@ -1,63 +1,52 @@
+"""
+Geography: where agents live, which region and sewershed they are in.
 
-'''
-Geographic helpers: place agents on a map using a population-density raster.
+Nothing in this file is specific to any one place. The caller supplies, as sim parameters:
 
-Nothing in this file is specific to any one place. The caller supplies a raster of
-population counts (a GeoTIFF in longitude/latitude, for example from WorldPop), and
-these functions turn it into agent coordinates in kilometres, which can then be used
-for location-aware contact networks such as make_rank_based_contacts().
+- ``boundary_shapefile``: region polygons (GeoJSON or shapefile, with ``region_code``, ``region_name``, and optionally ``population``)
+- ``density_raster``: a population-density raster (a GeoTIFF of people per pixel, in longitude/latitude, for example from WorldPop), and optionally ``density_bbox``, the window of it to read
+- ``people_coords``: the location of each agent, as an (N, 2) array of longitude and latitude
+- ``sewershed_file``: sewershed polygons (with a ``sid`` property); see sewersheds.py
 
-Functions:
-    load_density_raster(path, bbox)
-        Read the raster file (a GeoTIFF) into a grid of people per cell. bbox optionally
-        reads only a window of the raster instead of the whole file.
-    sample_coords_from_density(raster, pop_size)
-        Take the loaded raster and place the agents: pick a raster cell for each agent with
-        probability proportional to its population, then a random spot inside that cell.
-        Returns (longitude, latitude) in degrees.
-    lonlat_to_km(lonlat)
-        Convert the (longitude, latitude) points sampled from the raster into a flat map in
-        km (x, y), so that straight-line distance is a real distance. Accurate for areas up
-        to about county size.
-    assign_coords(pars)
-        The entry point. Reads the raster path (density_raster) and the optional window
-        (density_bbox) from pars, then loads the raster, samples agent locations from it and
-        converts them to km. Returns an (N, 2) array of x, y in km.
+``assign_geography()`` uses these to set the people's states ``x`` and ``y`` (their home
+location, in degrees of longitude and latitude), ``region``, and ``sewershed``, when the
+people are initialized (before the networks are made, so a network such as ``cv.RankNet``
+can use the locations):
 
-How it is used (pop_type='rank'):
-    1. The raster is passed in as a Sim parameter, so a different raster places the agents
-       somewhere else:
-           sim = cv.Sim(pop_type='rank', pop_size=N, density_raster='path/to/raster.tif')
-       To read only part of a large raster, also pass
-           density_bbox=(lon_min, lat_min, lon_max, lat_max)
-       Both parameters default to None in make_pars().
-    2. make_randpop() calls assign_density_based_coords(pars) and passes the resulting x, y array to
-       make_rank_based_contacts().
-    If no raster is given, agents are spread uniformly over a 10 x 10 km square, which is
-    only useful for testing.
+1. With a boundary file, people are placed inside its polygons: following the density raster,
+   if given, with ``pop_type='rank'`` (each person's region is then the polygon they land in);
+   otherwise, the regions are chosen in proportion to the ``population`` column (or the area),
+   and people are placed uniformly within them.
+2. Otherwise, the locations are ``people_coords``, if given; or, for ``pop_type='rank'``, drawn
+   from the density raster, or (with no raster) spread uniformly over a 10 x 10 km square,
+   which is only useful for testing.
+3. With a sewershed file, each person's sewershed is the polygon they live in.
 
-With a boundary file (boundary_shapefile) as well, agents are still placed according to the raster, but only inside
-the boundary polygons (sample_coords_within_boundaries()); their region is the polygon they land in
-(assign_regions_from_coords()) and the region 'population' column is not used. Locations then stay in longitude/latitude,
-so they can be matched to sewershed polygons; only the contact network converts them to km.
-
-The Sim's 'location' parameter (which loads national age and household data) is not used
-here; only density_raster and density_bbox decide where agents are placed.
+Region codes and sewershed IDs are stored as integers (see ``integer_ids()``); the original
+codes are in ``sim.region_labels`` and ``sim.sewershed_labels``.
 
 The raster library (rasterio) is an optional dependency, only needed by
 load_density_raster(): pip install rasterio
-
-'''
+"""
 
 import numpy as np
+import pandas as pd
 from . import misc as cvm
+from . import sewersheds as cvsew
 
-__all__ = ['load_density_raster', 'sample_coords_from_density', 'sample_coords_within_boundaries', 'assign_regions_from_coords',
-           'lonlat_to_km', 'assign_density_based_coords']
+__all__ = ['geo_pars', 'load_density_raster', 'sample_coords_from_density', 'sample_coords_within_boundaries', 'assign_regions_from_coords',
+           'lonlat_to_km', 'lonlat_to_xyz_km', 'assign_density_based_coords', 'load_population_regions', 'assign_regions', 'assign_coords',
+           'assign_geography']
+
+# The sim parameters that say where agents live (see cv.make_pars())
+geo_pars = ['boundary_shapefile', 'sewershed_file', 'people_coords', 'density_raster', 'density_bbox']
+
+km_per_deg_lon = 111.320 # At the equator; multiply by cos(latitude) elsewhere
+km_per_deg_lat = 110.574
 
 
 def load_density_raster(path, bbox=None):
-    '''
+    """
     Read a population-count GeoTIFF (people per pixel) in longitude/latitude.
 
     Args:
@@ -67,7 +56,7 @@ def load_density_raster(path, bbox=None):
     Returns:
         dict with 'counts' (2D array of people per pixel), 'lons' (1D pixel-centre longitudes),
         'lats' (1D pixel-centre latitudes), 'dlon', 'dlat' (pixel size in degrees)
-    '''
+    """
     try:
         import rasterio # Optional dependency
         from rasterio.windows import from_bounds
@@ -101,7 +90,7 @@ def load_density_raster(path, bbox=None):
 
 
 def sample_coords_from_density(raster, pop_size):
-    '''
+    """
     Draw pop_size (lon, lat) points: pick a pixel with probability proportional
     to its population count, then place the agent uniformly within the pixel.
 
@@ -111,7 +100,7 @@ def sample_coords_from_density(raster, pop_size):
 
     Returns:
         (pop_size, 2) array of longitude, latitude in degrees
-    '''
+    """
     counts = raster['counts']
     probs = counts.ravel()/counts.sum()
     pix = np.random.choice(probs.size, size=pop_size, p=probs)
@@ -122,7 +111,7 @@ def sample_coords_from_density(raster, pop_size):
 
 
 def sample_coords_within_boundaries(raster, boundaries, pop_size, max_tries=100):
-    '''
+    """
     Draw pop_size (lon, lat) points from a population-density raster, but only inside the boundary polygons.
 
     Pixels whose centre is outside every polygon get zero weight; the rest are chosen in proportion to
@@ -137,7 +126,7 @@ def sample_coords_within_boundaries(raster, boundaries, pop_size, max_tries=100)
 
     Returns:
         (pop_size, 2) array of longitude, latitude in degrees
-    '''
+    """
     import shapely # Imported here since only the boundary-based placement needs it
 
     boundary = shapely.union_all(boundaries.geometry.values) # All regions as one shape
@@ -160,7 +149,7 @@ def sample_coords_within_boundaries(raster, boundaries, pop_size, max_tries=100)
 
 
 def assign_regions_from_coords(lonlat, boundaries):
-    '''
+    """
     Give each agent the region_code of the boundary polygon that contains its location.
     Points on a shared edge count as inside both polygons. Where polygons overlap, an agent in
     several polygons is assigned to one of them at random (equal probability) and a warning
@@ -172,7 +161,7 @@ def assign_regions_from_coords(lonlat, boundaries):
 
     Returns:
         array of region_code values, one per agent
-    '''
+    """
     import shapely
     labels = boundaries['region_code'].to_numpy()
     lonlat = np.asarray(lonlat, dtype=float)
@@ -196,7 +185,7 @@ def assign_regions_from_coords(lonlat, boundaries):
 
 
 def lonlat_to_km(lonlat):
-    '''
+    """
     Convert (lon, lat) in degrees to (x, y) in km, using an equirectangular projection
     about the mean latitude. This is accurate for areas of city to county size, so that
     straight-line distance between two rows is a good distance in km. It is not suitable
@@ -207,7 +196,8 @@ def lonlat_to_km(lonlat):
 
     Returns:
         (N, 2) array of x, y in km, centred on the mean location
-    '''
+    """
+    lonlat = np.asarray(lonlat, dtype=float)
     lon0, lat0 = lonlat[:, 0].mean(), lonlat[:, 1].mean()
     kx = 111.320*np.cos(np.radians(lat0)) # km per degree of longitude at this latitude
     ky = 110.574 # km per degree of latitude
