@@ -199,189 +199,54 @@ def lonlat_to_km(lonlat):
     """
     lonlat = np.asarray(lonlat, dtype=float)
     lon0, lat0 = lonlat[:, 0].mean(), lonlat[:, 1].mean()
-    kx = km_per_deg_lon*np.cos(np.radians(lat0)) # km per degree of longitude at this latitude
-    return np.column_stack(((lonlat[:, 0]-lon0)*kx, (lonlat[:, 1]-lat0)*km_per_deg_lat))
+    kx = 111.320*np.cos(np.radians(lat0)) # km per degree of longitude at this latitude
+    ky = 110.574 # km per degree of latitude
+    return np.column_stack(((lonlat[:, 0]-lon0)*kx, (lonlat[:, 1]-lat0)*ky))
 
 
-def lonlat_to_xyz_km(lonlat, radius=6371.0):
-    """
-    Convert (lon, lat) in degrees to 3D points (x, y, z) in km on a sphere the size of the Earth.
-
-    The straight-line (chord) distance between two such points grows with the distance
-    along the surface, so which points are nearest, second nearest, and so on is exactly the
-    same as with great-circle distances, at any scale and anywhere on the globe. Use these
-    as the coordinates for rank-based (nearest-neighbour) calculations. Chord lengths are
-    very slightly shorter than surface distances (0.04% at 1,000 km); for rankings this
-    makes no difference. The Earth is treated as a sphere, ignoring its slight flattening.
-
-    Args:
-        lonlat (array): (N, 2) array of longitude, latitude in degrees
-        radius (float): sphere radius in km (default: mean Earth radius)
-
-    Returns:
-        (N, 3) array of x, y, z in km
-    """
-    lon = np.radians(lonlat[:, 0])
-    lat = np.radians(lonlat[:, 1])
-    return radius*np.column_stack((np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon), np.sin(lat)))
-
+def _get_par(pars, key, default=None):
+    ''' Read a parameter from either a dict or a Sim (which supports sim[key] but not .get()) '''
+    try:
+        return pars[key]
+    except (KeyError, AttributeError): # sciris' KeyNotFoundError is a KeyError
+        return default
 
 def assign_density_based_coords(pars):
-    """
-    Assign each agent a (longitude, latitude) location, sampled from a population-density raster.
+    '''
+    Assign each agent an (x, y) location in km, sampled from a population-density raster.
+
+    Steps:
+        1. Read the raster path and optional window from pars.
+        2. Load the raster (a grid of people per cell).
+        3. Sample a (longitude, latitude) for each agent from the raster.
+        4. Convert those degrees to km.
 
     Args:
         pars (dict or Sim): needs 'pop_size'; optionally 'density_raster' (path to the .tif)
                             and 'density_bbox' (lon_min, lat_min, lon_max, lat_max)
 
     Returns:
-        (N, 2) array of longitude and latitude in degrees. If no raster is given, agents are spread uniformly over
-        a 10 x 10 km square at longitude and latitude 0, which is only useful for testing.
+        (N, 2) array of x, y in km. If no raster is given, agents are spread uniformly over
+        a 10 x 10 km square, which is only useful for testing.
+    '''
 
-    | New in the v4 port: returns degrees rather than km, as the other ways of placing agents do (use lonlat_to_km() for km).
-    """
-    pop_size = int(pars['pop_size'])
-    path = pars['density_raster'] if 'density_raster' in pars else None
-    bbox = pars['density_bbox'] if 'density_bbox' in pars else None
-    if path is None: # No raster: a 10 x 10 km test square
-        km = np.random.uniform(0, 10, size=(pop_size, 2))
-        return np.column_stack((km[:, 0]/km_per_deg_lon, km[:, 1]/km_per_deg_lat))
-    raster = load_density_raster(path, bbox) # A grid of people per cell, plus the longitude/latitude of each cell
-    return sample_coords_from_density(raster, pop_size) # A cell chosen in proportion to its population, then a random spot inside it
+    # 1. Read the inputs
+    pop_size = int(pars['pop_size'])                  # Number of agents to place
+    path     = _get_par(pars, 'density_raster')       # Path to the raster file (None if not supplied)
+    bbox     = _get_par(pars, 'density_bbox')         # Optional (lon_min, lat_min, lon_max, lat_max) window
 
+    # No raster: fall back to a 10 x 10 km test square
+    if path is None:
+        return np.random.uniform(0, 10, size=(pop_size, 2))
 
-def load_population_regions(filename):
-    """
-    Load the region polygons of a boundary file (GeoJSON or shapefile, with columns region_code and region_name,
-    and optionally population), with the probability of a person being in each region: in proportion to its
-    population, or, with no population column, to its area.
-    """
-    import geopandas as gpd
-    regions = gpd.read_file(filename)
+    # 2. Load the raster: a grid of people per cell, plus the longitude/latitude of each cell
+    raster = load_density_raster(path, bbox)
 
-    required = {'region_code', 'region_name'}
-    missing = required - set(regions.columns)
-    if missing:
-        raise ValueError(f'Population boundary file is missing columns: {missing}')
-    if regions.empty:
-        raise ValueError('Population boundary file contains no regions.')
+    # 3. Sample a (longitude, latitude) for each agent: a cell chosen in proportion to its population,
+    #    then a random spot inside that cell
+    lonlat = sample_coords_from_density(raster, pop_size)
 
-    if regions.crs is not None and not regions.crs.equals('EPSG:4326'): # Agent coordinates are longitude/latitude
-        regions = regions.to_crs('EPSG:4326')
+    # 4. Convert degrees to km, so that straight-line distance between agents is a real distance
+    xy = lonlat_to_km(lonlat)
 
-    if 'population' in regions.columns:
-        regions['population'] = pd.to_numeric(regions['population'], errors='raise')
-        if (regions['population'] < 0).any():
-            raise ValueError('Population cannot be negative.')
-        total_population = regions['population'].sum()
-        if total_population <= 0:
-            raise ValueError('Total population must be greater than zero.')
-        regions['probability'] = regions['population'] / total_population
-    else: # No population data: spread people evenly over the area, i.e. weight each region by its area
-        cvm.warn('The boundary file has no "population" column, so regions are weighted by their area. '
-                 'Add a "population" column to weight by population (it is not needed when pop_type="rank" uses a density_raster).')
-        geometry = regions.geometry if regions.crs is not None else regions.geometry.set_crs('EPSG:4326')
-        area = geometry.to_crs('EPSG:6933').area # An equal-area projection, so areas are comparable
-        regions['probability'] = area / area.sum()
-
-    regions['region_num'] = cvsew.integer_ids(regions['region_code'], name='region_code', minimum=None) # Integer ID used in people.region
-    return regions
-
-
-def assign_regions(pars, population_data):
-    """ Choose a region (its region_code) for each of the pop_size agents, in proportion to the region probabilities (from load_population_regions()) """
-    pop_size = int(pars['pop_size'])
-    labels = population_data['region_code'].to_numpy()
-    probabilities = population_data['probability'].to_numpy()
-    return np.random.choice(labels, size=pop_size, p=probabilities)
-
-
-def assign_coords(assigned_region_codes, population_data):
-    """
-    Generate coordinates for agents based on their assigned region geometry, uniformly within the polygon.
-
-    Args:
-        assigned_region_codes (array): the region_code of each agent
-        population_data (GeoDataFrame): from load_population_regions()
-
-    Returns:
-        (N, 2) array of longitude and latitude
-    """
-    import shapely
-    geoms = dict(zip(population_data['region_code'], population_data.geometry))
-    codes = np.asarray(assigned_region_codes)
-    coords = np.zeros((len(codes), 2))
-    for code in np.unique(codes): # Rejection sampling inside each region's polygon, for all of its agents at once
-        geom = geoms[code]
-        inds = np.flatnonzero(codes == code)
-        minx, miny, maxx, maxy = geom.bounds
-        todo = inds
-        while len(todo):
-            x = np.random.uniform(minx, maxx, size=len(todo))
-            y = np.random.uniform(miny, maxy, size=len(todo))
-            inside = shapely.contains_xy(geom, x, y)
-            coords[todo[inside], 0] = x[inside]
-            coords[todo[inside], 1] = y[inside]
-            todo = todo[~inside]
-    return coords
-
-
-def assign_geography(people, pars, pop_type=None):
-    """
-    Set the home location (``x`` and ``y``, in degrees of longitude and latitude), ``region``, and
-    ``sewershed`` of each person, from the geography parameters (see the top of this file). Called when
-    the people are initialized.
-
-    Args:
-        people (People): the people, with ``x``, ``y``, ``region``, and ``sewershed`` states
-        pars (dict): the geography parameters (``geo_pars``), plus ``pop_size``
-        pop_type (str): the population type; with 'rank', people are always given locations, since the network needs them
-
-    Returns:
-        Two dicts: {integer region ID: region_code} and {integer sewershed ID: original sid}
-    """
-    uids = people.auids
-    n = len(uids)
-    pars = dict(pars, pop_size=n)
-    coords = pars.get('people_coords')
-    region_labels = {}
-
-    # Regions and locations from a boundary file
-    boundary_file = pars.get('boundary_shapefile')
-    if boundary_file is not None:
-        if coords is not None:
-            errormsg = 'Give either boundary_shapefile (to place people within it) or people_coords, not both'
-            raise ValueError(errormsg)
-        population_data = load_population_regions(boundary_file)
-        if pop_type == 'rank' and pars.get('density_raster') is not None:
-            # Place people according to the population-density raster, but only inside the boundary polygons;
-            # each person's region is the polygon they land in
-            bbox = pars['density_bbox'] if pars.get('density_bbox') is not None else tuple(population_data.total_bounds) # Read only the raster window around the boundaries
-            raster = load_density_raster(pars['density_raster'], bbox)
-            coords = sample_coords_within_boundaries(raster, population_data, n)
-            regions = assign_regions_from_coords(coords, population_data)
-        else: # Regions in proportion to the 'population' column, then uniform within each polygon
-            regions = assign_regions(pars, population_data)
-            coords = assign_coords(regions, population_data)
-        region_nums = dict(zip(population_data['region_code'], population_data['region_num']))
-        people.region[uids] = np.array([region_nums[code] for code in regions])
-        region_labels = dict(zip(population_data['region_num'].tolist(), population_data['region_code'].tolist()))
-
-    # Locations without a boundary file
-    elif coords is None and pop_type == 'rank':
-        coords = assign_density_based_coords(pars)
-
-    # Store the locations
-    if coords is not None:
-        coords = np.asarray(coords, dtype=float)
-        if coords.shape != (n, 2):
-            errormsg = f'people_coords must have shape (pop_size, 2) = {(n, 2)}, not {coords.shape}'
-            raise ValueError(errormsg)
-        if not np.isfinite(coords).all():
-            raise ValueError('people_coords must contain finite values')
-        people.x[uids] = coords[:, 0]
-        people.y[uids] = coords[:, 1]
-
-    # Sewersheds
-    sewershed_labels = cvsew.assign_sewersheds(people, pars.get('sewershed_file'))
-    return region_labels, sewershed_labels
+    return xy

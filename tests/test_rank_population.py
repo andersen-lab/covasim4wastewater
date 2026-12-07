@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import covasim as cv
 
-sd_dir = os.path.join(os.path.dirname(__file__), '..', 'docs', 'tutorials', 'san-diego-data') # Example boundaries and sewersheds
+sd_dir = os.path.join(os.path.dirname(__file__), '..', 'docs', 'tutorials', 'data') # Example boundaries and sewersheds
 
 
 def test_rank_population():
@@ -33,8 +33,8 @@ def test_rank_population_workers():
 def test_rank_population_uses_boundary_coords():
     """ With a boundary file, rank contacts must be built from the same locations as people.x/y and the sewersheds """
     sim = cv.Sim(pop_type='rank', pop_size=4000, n_days=2, verbose=0,
-                 boundary_shapefile=os.path.join(sd_dir, 'boundaries.geojson'),
-                 sewershed_file=os.path.join(sd_dir, 'sewersheds.geojson'))
+                 boundary_shapefile=os.path.join(sd_dir, 'sandiego_zip_boundaries.geojson'),
+                 sewershed_file=os.path.join(sd_dir, 'sandiego_sewersheds.geojson'))
     sim.initialize()
     p = sim.people
     assert -118 < p.x.min() and p.x.max() < -116 and 32 < p.y.min() and p.y.max() < 34 # lon/lat, not km
@@ -63,13 +63,13 @@ def test_rank_population_density_within_boundaries(tmp_path):
         dst.write(counts, 1)
 
     sim = cv.Sim(pop_type='rank', pop_size=3000, n_days=2, verbose=0, density_raster=path,
-                 boundary_shapefile=os.path.join(sd_dir, 'boundaries.geojson'),
-                 sewershed_file=os.path.join(sd_dir, 'sewersheds.geojson'))
+                 boundary_shapefile=os.path.join(sd_dir, 'sandiego_zip_boundaries.geojson'),
+                 sewershed_file=os.path.join(sd_dir, 'sandiego_sewersheds.geojson'))
     sim.initialize()
     p = sim.people
     assert p.x.max() < -117.2 # Only the western half of the raster has people
     import geopandas as gpd
-    boundary = gpd.read_file(os.path.join(sd_dir, 'boundaries.geojson')).union_all()
+    boundary = gpd.read_file(os.path.join(sd_dir, 'sandiego_zip_boundaries.geojson')).union_all()
     import shapely
     assert shapely.contains_xy(boundary, p.x, p.y).all() # Everyone inside the boundary polygons
     assert len(np.unique(p.region)) >= 1 and (p.sewershed >= 0).any()
