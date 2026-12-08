@@ -32,5 +32,6 @@ from .fitness           import * # Optional; enabled via pars['evo_pars']['enabl
 from .sequence_evolution import * # Optional; enabled via pars['evo_pars']['enable']
 from .wastewater         import * # Optional; requires evo_pars['enable'] = True and bygul
 from .clinical           import * # Optional; requires evo_pars['enable'] = True
+from .helper             import * # Optional; analysis helpers for a finished sim
 
 
